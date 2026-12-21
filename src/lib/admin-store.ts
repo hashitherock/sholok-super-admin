@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
 import { serviceItems } from "@/lib/nav-registry";
+import { createInitialServiceWorkspaces, type FieldValue, type ServiceRecord, type ServiceWorkspace } from "@/lib/service-workflows";
 
 /** Versioned browser-local store. Bump STORE_VERSION and add a migration when the shape changes. */
 export const STORE_KEY = "sholok.admin";
-export const STORE_VERSION = 1;
+export const STORE_VERSION = 2;
 
 export const serviceStatuses = ["active", "maintenance", "disabled"] as const;
 export const serviceHealth = ["healthy", "degraded", "down"] as const;
@@ -33,7 +34,7 @@ const approvalSchema = z.object({ id: z.string(), title: z.string(), status: z.e
 const reportDefSchema = z.object({ id: z.string(), name: z.string(), template: z.string(), days: z.number().int().positive(), createdAt: isoDate });
 const reportRunSchema = z.object({ id: z.string(), name: z.string(), format: z.enum(["csv", "json", "preview"]), rows: z.number().int().nonnegative(), createdAt: isoDate });
 
-export const dataSchema = z.object({
+const coreDataSchema = z.object({
   services: z.array(serviceSchema),
   users: z.array(userSchema),
   orders: z.array(orderSchema),
@@ -42,6 +43,37 @@ export const dataSchema = z.object({
   approvals: z.array(approvalSchema),
   reports: z.array(reportDefSchema),
   reportRuns: z.array(reportRunSchema),
+});
+
+const fieldValueSchema = z.union([z.string(), z.number().finite(), z.boolean()]);
+const serviceRecordSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().trim().min(1).max(120),
+  status: z.string().trim().min(1).max(40),
+  fields: z.record(z.string(), fieldValueSchema),
+  createdAt: isoDate,
+  updatedAt: isoDate,
+});
+const serviceWorkspaceSchema = z.object({
+  config: z.record(z.string(), fieldValueSchema),
+  configUpdatedAt: isoDate,
+  records: z.array(serviceRecordSchema),
+}).superRefine((workspace, ctx) => {
+  const ids = workspace.records.map((record) => record.id);
+  if (new Set(ids).size !== ids.length) ctx.addIssue({ code: "custom", message: "Service record IDs must be unique." });
+});
+const serviceWorkspacesSchema = z.record(z.string(), serviceWorkspaceSchema);
+
+export const dataSchema = coreDataSchema.extend({ serviceWorkspaces: serviceWorkspacesSchema }).superRefine((data, ctx) => {
+  const canonicalIds = serviceItems.map((item) => item.serviceId).filter((id): id is string => Boolean(id));
+  const serviceIds = data.services.map((service) => service.id);
+  const workspaceIds = Object.keys(data.serviceWorkspaces);
+  if (serviceIds.length !== canonicalIds.length || new Set(serviceIds).size !== canonicalIds.length || canonicalIds.some((id) => !serviceIds.includes(id))) {
+    ctx.addIssue({ code: "custom", path: ["services"], message: "Service data must match the 20 canonical service IDs." });
+  }
+  if (workspaceIds.length !== canonicalIds.length || new Set(workspaceIds).size !== canonicalIds.length || canonicalIds.some((id) => !Object.hasOwn(data.serviceWorkspaces, id))) {
+    ctx.addIssue({ code: "custom", path: ["serviceWorkspaces"], message: "Every canonical service must have exactly one management workspace." });
+  }
 });
 export type AdminData = z.infer<typeof dataSchema>;
 
@@ -81,6 +113,7 @@ export function createSampleData(): AdminData {
     approvals: Array.from({ length: 10 }, (_, i) => ({ id: `A-${71 + i}`, title: `${pick(["Seller onboarding", "Refund over limit", "Publisher contract", "Role elevation"])} #${71 + i}`, status: r() < 0.5 ? "pending" : "approved", createdAt: at(20) })),
     reports: [],
     reportRuns: [],
+    serviceWorkspaces: createInitialServiceWorkspaces(),
   };
 }
 
@@ -93,12 +126,13 @@ export function parseStored(raw: string | null): ParseResult | null {
   try { json = JSON.parse(raw); } catch { return { ok: false, error: "Saved data is not valid JSON." }; }
   const env = envelopeSchema.safeParse(json);
   if (!env.success) return { ok: false, error: "Saved data is missing its version information." };
+  if (env.data.version < 1) return { ok: false, error: "Saved data has an unsupported version." };
   if (env.data.version > STORE_VERSION) return { ok: false, error: `Saved data is from a newer version (${env.data.version}).` };
-  const data = dataSchema.safeParse(env.data.data);
+  const parsedData = (env.data.version === 1 ? coreDataSchema : dataSchema).safeParse(env.data.data);
+  const data = parsedData.success && env.data.version === 1
+    ? dataSchema.safeParse({ ...parsedData.data, serviceWorkspaces: createInitialServiceWorkspaces() })
+    : parsedData;
   if (!data.success) return { ok: false, error: `Saved data failed validation: ${data.error.issues[0]?.path.join(".")} ${data.error.issues[0]?.message}` };
-  if (data.data.services.length !== 20 || new Set(data.data.services.map((s) => s.id)).size !== 20) {
-    return { ok: false, error: "Saved data does not contain exactly 20 distinct services." };
-  }
   return { ok: true, data: data.data };
 }
 
@@ -174,6 +208,88 @@ export function updateService(id: string, patch: Partial<Pick<Service, "descript
     ...d,
     services: d.services.map((s) => (s.id === id ? { ...s, ...patch, updatedAt: new Date().toISOString() } : s)),
   }));
+}
+
+function hasServiceWorkspace(data: AdminData, serviceId: string): serviceId is keyof typeof data.serviceWorkspaces {
+  return Object.hasOwn(data.serviceWorkspaces, serviceId);
+}
+
+export function updateServiceConfiguration(serviceId: string, config: Record<string, FieldValue>) {
+  const current = getState().data;
+  if (!hasServiceWorkspace(current, serviceId)) return false;
+  return updateData((data) => {
+    const workspace = data.serviceWorkspaces[serviceId];
+    if (!workspace) return data;
+    return {
+      ...data,
+      serviceWorkspaces: {
+        ...data.serviceWorkspaces,
+        [serviceId]: { ...workspace, config, configUpdatedAt: new Date().toISOString() },
+      },
+    };
+  });
+}
+
+export function createServiceRecord(serviceId: string, record: Omit<ServiceRecord, "id" | "createdAt" | "updatedAt">) {
+  const current = getState().data;
+  if (!hasServiceWorkspace(current, serviceId)) return false;
+  return updateData((data) => {
+    const workspace = data.serviceWorkspaces[serviceId];
+    if (!workspace) return data;
+    const nextNumber = workspace.records.reduce((max, existing) => {
+      const match = new RegExp(`^${serviceId}-(\\d+)$`).exec(existing.id);
+      return Math.max(max, match ? Number(match[1]) : 0);
+    }, 0) + 1;
+    const now = new Date().toISOString();
+    const created: ServiceRecord = {
+      ...record,
+      id: `${serviceId}-${String(nextNumber).padStart(3, "0")}`,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return {
+      ...data,
+      serviceWorkspaces: {
+        ...data.serviceWorkspaces,
+        [serviceId]: { ...workspace, records: [...workspace.records, created] },
+      },
+    };
+  });
+}
+
+export function updateServiceRecord(serviceId: string, recordId: string, patch: Omit<ServiceRecord, "id" | "createdAt" | "updatedAt">) {
+  const current = getState().data;
+  if (!hasServiceWorkspace(current, serviceId) || !current.serviceWorkspaces[serviceId]?.records.some((record) => record.id === recordId)) return false;
+  return updateData((data) => {
+    const workspace = data.serviceWorkspaces[serviceId];
+    if (!workspace) return data;
+    return {
+      ...data,
+      serviceWorkspaces: {
+        ...data.serviceWorkspaces,
+        [serviceId]: {
+          ...workspace,
+          records: workspace.records.map((record) => record.id === recordId ? { ...record, ...patch, updatedAt: new Date().toISOString() } : record),
+        },
+      },
+    };
+  });
+}
+
+export function deleteServiceRecord(serviceId: string, recordId: string) {
+  const current = getState().data;
+  if (!hasServiceWorkspace(current, serviceId) || !current.serviceWorkspaces[serviceId]?.records.some((record) => record.id === recordId)) return false;
+  return updateData((data) => {
+    const workspace = data.serviceWorkspaces[serviceId];
+    if (!workspace) return data;
+    return {
+      ...data,
+      serviceWorkspaces: {
+        ...data.serviceWorkspaces,
+        [serviceId]: { ...workspace, records: workspace.records.filter((record) => record.id !== recordId) },
+      },
+    };
+  });
 }
 
 // ---- derived calculations ----

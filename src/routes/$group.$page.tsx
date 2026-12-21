@@ -1,7 +1,9 @@
 import { createFileRoute, notFound, redirect } from "@tanstack/react-router";
 import { ModulePage } from "@/components/admin/ModulePage";
+import { ServiceManagement } from "@/components/admin/pages/ServiceManagement";
 import { functionalPages } from "@/components/admin/pages/registry";
 import { findNav } from "@/lib/nav-registry";
+import { isServiceWorkflowId } from "@/lib/service-workflows";
 import { AdminNotFound, AdminRouteError } from "@/components/admin/RouteBoundaries";
 
 export const Route = createFileRoute("/$group/$page")({
@@ -35,6 +37,7 @@ function Page() {
   const { group, page } = Route.useLoaderData();
   const f = findNav(group, page);
   if (!f) return <AdminNotFound />;
+  if (f.item.serviceId && isServiceWorkflowId(f.item.serviceId)) return <ServiceManagement serviceId={f.item.serviceId} />;
   const Functional = functionalPages[f.item.path];
   if (Functional) return <Functional />;
   return <ModulePage group={f.group} item={f.item} />;

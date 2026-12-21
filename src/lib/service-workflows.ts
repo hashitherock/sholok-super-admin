@@ -387,3 +387,7 @@ export function validateFieldValues(fields: FieldSpec[], input: Record<string, s
   }
   return Object.keys(errors).length ? { ok: false as const, errors } : { ok: true as const, values };
 }
+
+export function isServiceWorkflowId(id: string): id is ServiceWorkflowId {
+  return Object.hasOwn(serviceWorkflows, id);
+}
