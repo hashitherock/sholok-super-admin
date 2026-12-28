@@ -349,7 +349,11 @@ export function createInitialServiceWorkspaces(): Record<string, ServiceWorkspac
 }
 
 export function fieldFormValues(fields: FieldSpec[], values: Record<string, FieldValue>) {
-  return Object.fromEntries(fields.map((spec) => [spec.key, String(values[spec.key] ?? "")]));
+  return Object.fromEntries(fields.map((spec) => {
+    const value = values[spec.key];
+    const fallback = spec.kind === "select" ? spec.options?.[0] ?? "" : spec.kind === "toggle" ? false : "";
+    return [spec.key, String(value ?? fallback)];
+  }));
 }
 
 export function validateFieldValues(fields: FieldSpec[], input: Record<string, string>) {

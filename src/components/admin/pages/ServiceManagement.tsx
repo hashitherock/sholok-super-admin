@@ -19,12 +19,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { DataNotice, Empty, PageHead } from "@/components/admin/DataNotice";
 import {
   createServiceRecord, deleteServiceRecord, updateServiceConfiguration, updateServiceRecord,
-  useAdminStore, type ServiceRecord,
+  useAdminStore,
 } from "@/lib/admin-store";
 import { navLink, serviceItems } from "@/lib/nav-registry";
 import {
   fieldFormValues, serviceWorkflows, validateFieldValues,
-  type FieldSpec, type FieldValue, type ServiceWorkflowId,
+  type FieldSpec, type FieldValue, type ServiceRecord, type ServiceWorkflowId,
 } from "@/lib/service-workflows";
 
 type EditorState = { record: ServiceRecord | null; open: boolean };
@@ -98,12 +98,12 @@ function ConfigurationForm({
     <form onSubmit={save} className="space-y-4" noValidate data-testid="configuration-form">
       <div className="grid gap-4 sm:grid-cols-2">
         {fields.map((spec) => (
-          <DynamicField
+      <DynamicField
             key={spec.key}
             spec={spec}
             id={`config-${serviceId}-${spec.key}`}
             value={values[spec.key] ?? ""}
-            error={errors[spec.key]}
+            error={errors[spec.key] ?? ""}
             onChange={(value) => { setValues((current) => ({ ...current, [spec.key]: value })); setErrors((current) => ({ ...current, [spec.key]: "" })); }}
           />
         ))}
@@ -133,8 +133,8 @@ function RecordEditor({
   const save = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const nextErrors: Record<string, string> = {};
-    if (!title.trim()) nextErrors.title = "A record name is required.";
-    else if (title.trim().length > 120) nextErrors.title = "Keep the name under 120 characters.";
+    if (!title.trim()) nextErrors["title"] = "A record name is required.";
+    else if (title.trim().length > 120) nextErrors["title"] = "Keep the name under 120 characters.";
     const result = validateFieldValues(definition.recordFields, values);
     if (!result.ok) Object.assign(nextErrors, result.errors);
     if (Object.keys(nextErrors).length) { setErrors(nextErrors); return; }
@@ -158,8 +158,8 @@ function RecordEditor({
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor={`record-${serviceId}-title`}>{definition.recordTitleLabel} *</Label>
-              <Input id={`record-${serviceId}-title`} aria-label={definition.recordTitleLabel} value={title} onChange={(event) => { setTitle(event.target.value); setErrors((current) => ({ ...current, title: "" })); }} aria-invalid={Boolean(errors.title)} maxLength={120} />
-              {errors.title && <p className="text-xs text-destructive" role="alert">{errors.title}</p>}
+              <Input id={`record-${serviceId}-title`} aria-label={definition.recordTitleLabel} value={title} onChange={(event) => { setTitle(event.target.value); setErrors((current) => ({ ...current, ["title"]: "" })); }} aria-invalid={Boolean(errors["title"])} maxLength={120} />
+              {errors["title"] && <p className="text-xs text-destructive" role="alert">{errors["title"]}</p>}
             </div>
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor={`record-${serviceId}-status`}>Status</Label>
@@ -174,7 +174,7 @@ function RecordEditor({
                 spec={spec}
                 id={`record-${serviceId}-${spec.key}`}
                 value={values[spec.key] ?? ""}
-                error={errors[spec.key]}
+                error={errors[spec.key] ?? ""}
                 onChange={(value) => { setValues((current) => ({ ...current, [spec.key]: value })); setErrors((current) => ({ ...current, [spec.key]: "" })); }}
               />
             ))}
@@ -260,6 +260,7 @@ export function ServiceManagement({ serviceId }: { serviceId: ServiceWorkflowId 
   const statuses = useMemo(() => [...new Set([...definition.statusOptions, ...(workspace?.records.map((record) => record.status) ?? [])])], [definition.statusOptions, workspace?.records]);
   const records = useMemo(() => queryServiceRecords(workspace?.records ?? [], search, filterStatus), [workspace?.records, search, filterStatus]);
   const navItem = serviceItems.find((item) => item.serviceId === serviceId);
+  const localLimit = "localLimit" in definition ? definition.localLimit : undefined;
 
   if (!service || !workspace || !navItem) {
     return <Empty>This service workspace is unavailable. Return to All Services and check the local saved records.</Empty>;
@@ -291,7 +292,7 @@ export function ServiceManagement({ serviceId }: { serviceId: ServiceWorkflowId 
         <Card><CardContent className="flex items-center gap-3 p-4"><span className="size-2 shrink-0 rounded-full bg-primary" aria-hidden /><div className="min-w-0"><p className="text-xs text-muted-foreground">Configuration last saved</p><p className="truncate text-sm font-medium">{new Date(workspace.configUpdatedAt).toLocaleString()}</p></div></CardContent></Card>
       </div>
 
-      {definition.localLimit && <p className="rounded-lg border border-dashed bg-muted/40 px-4 py-3 text-sm text-muted-foreground">{definition.localLimit}</p>}
+      {localLimit && <p className="rounded-lg border border-dashed bg-muted/40 px-4 py-3 text-sm text-muted-foreground">{localLimit}</p>}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(0,1.35fr)]">
         <Card className="min-w-0">
